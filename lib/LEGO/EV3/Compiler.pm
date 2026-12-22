@@ -60,6 +60,7 @@ my %BUTTON = (up => 1, center => 2, down => 3, right => 4, left => 5, back => 6)
 my %LIGHT = (off => 0, green => 1, red => 2, orange => 3);
 my %LIGHT_MODE = (steady => 0, flash => 3, pulse => 6);
 # sensor: READY_SI mode (type 0 leaves the sensor type as it is)
+my @SOUNDS = qw(Click Startup PowerDown OverpowerAlert GeneralAlarm DownloadSucces);
 my %SENSOR_MODE = (touch => 0, distance => 0, color => 2, reflect => 0, gyro => 0);
 
 sub compile_json {
@@ -393,7 +394,10 @@ sub _s_beep {
 
 sub _s_sound {
     my ($self, $s, $o) = @_;
-    $o->op(opSOUND, SOUND_PLAY, VOLUME, LCS(_text($s->{file})))->op(opSOUND_READY);
+    # the built-in sounds, in /home/root/lms2012/sys/ui; a missing file
+    # would make SOUND_READY wait forever
+    croak "Unknown sound $s->{file}" unless grep { $_ eq $s->{file} } @SOUNDS;
+    $o->op(opSOUND, SOUND_PLAY, VOLUME, LCS('ui/' . _text($s->{file})))->op(opSOUND_READY);
 }
 
 sub _s_light {

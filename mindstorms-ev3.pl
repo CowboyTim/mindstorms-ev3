@@ -159,6 +159,19 @@ my %commands = (
             print "started $remote\n";
         }
     },
+    screen => sub {
+        # what the brick's screen shows, as a PBM image (or text)
+        my $rows = $ev3->screen;
+        if (defined $ARGV[0]) {
+            open(my $fh, '>:raw', $ARGV[0]) or die "Error writing $ARGV[0]: $!\n";
+            print $fh "P1\n178 128\n", map { join(' ', @$_) . "\n" } @$rows;
+            close($fh) or die "Error writing $ARGV[0]: $!\n";
+        } else {
+            for (my $y = 0; $y < @$rows; $y += 2) {
+                print join('', map { $rows->[$y][$_] || $rows->[$y + 1][$_] ? '#' : ' ' } 0 .. 177) =~ s/\s+\z//r, "\n";
+            }
+        }
+    },
     rm    => sub { $ev3->delete_file(need('REMOTE')) },
     mkdir => sub { $ev3->make_dir(need('REMOTE')) },
     run   => sub { $ev3->run_program(need('PROGRAM')) },
@@ -227,6 +240,7 @@ commands
   ls [PATH]  get REMOTE [LOCAL]  put LOCAL REMOTE  rm REMOTE  mkdir PATH
   run PROGRAM.rbf             stop                     status
   upload-uf2 FILE.uf2 [run]   upload a MakeCode program (and start it)
+  screen [FILE.pbm]           what the screen shows (as text, or a PBM image)
   compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
   load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]

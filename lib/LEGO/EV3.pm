@@ -113,6 +113,7 @@ use constant {
     opOUTPUT_CLR_COUNT  => 0xB2,
     opOUTPUT_GET_COUNT  => 0xB3,
     opOUTPUT_PRG_STOP   => 0xB4,
+    opSYSTEM            => 0x60,
     opFILE              => 0xC0,
     opMEMORY_USAGE      => 0xC5,
     opCOM_GET           => 0xD3,
@@ -562,6 +563,35 @@ sub press_button {
     my $b = _button($button);
     my $c = $self->command->op(opUI_BUTTON, BTN_PRESS, $b);
     return $self->direct($c, reply => 1);
+}
+
+# what the screen shows, as rows of 0 (white) and 1 (black): 128 rows of
+# 178. Copies the framebuffer to /tmp on the brick with a shell command,
+# reads it and deletes it. The display chip packs 3 pixels in a byte.
+sub screen {
+    my ($self) = @_;
+    my $tmp = '/tmp/lego-ev3-screen.bin';
+    my $shell = sub {
+        my $c = $self->command;
+        $c->op(opSYSTEM, LCS(shift), $c->reply('int32'));
+        $self->direct($c);
+    };
+    $shell->("cat /dev/fb0 > $tmp");
+    my $fb = eval { $self->get_file($tmp) };
+    my $error = $@;
+    $shell->("rm -f $tmp");
+    die $error unless defined $fb;
+    my ($w, $h) = (178, 128);
+    my $stride = int(length($fb) / $h) or die "Unexpected screen data\n";
+    my @rows;
+    for my $y (0 .. $h - 1) {
+        push @rows, [map {
+            my $byte = ord substr($fb, $y * $stride + int($_ / 3), 1);
+            my $p = $_ % 3;
+            (($byte >> ($p == 0 ? 5 : $p == 1 ? 2 : 0)) & ($p == 2 ? 3 : 7)) ? 1 : 0;
+        } 0 .. $w - 1];
+    }
+    return \@rows;
 }
 
 # ---- display (178 x 128 pixels; color 1 = black, 0 = white) ----------------
