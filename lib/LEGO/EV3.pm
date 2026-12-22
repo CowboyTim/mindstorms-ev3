@@ -817,14 +817,16 @@ sub infrared_remote { my ($s, $p) = @_; return $s->sensor_read($p, 2, 4) }
 
 # ---- programs --------------------------------------------------------------
 
-# start a compiled program (.rbf) on the brick, e.g. ../prjs/Demo/Demo.rbf
+# start a compiled program (.rbf) on the brick, e.g. ../prjs/Demo/Demo.rbf.
+# With reply => 0 the start is not confirmed: needed for MakeCode programs,
+# which pause the brick software (and its bluetooth) while they run
 sub run_program {
-    my ($self, $path) = @_;
+    my ($self, $path, %opt) = @_;
     my $c = $self->command;
     my ($size, $ip) = ($c->scratch(4), $c->scratch(4));
     $c->op(opFILE, FILE_LOAD_IMAGE, LC2(USER_SLOT), LCS($path), $size, $ip)
       ->op(opPROGRAM_START, USER_SLOT, $size, $ip, 0);
-    return $self->direct($c, reply => 1);
+    return $self->direct($c, reply => $opt{reply} // 1);
 }
 
 sub stop_program {

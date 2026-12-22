@@ -1,0 +1,3 @@
+[submodule "mindstorms-basic"]
+	path = mindstorms-basic
+	url = git@github.com:aardbeiplantje/mindstorms-basic.git

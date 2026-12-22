@@ -126,8 +126,9 @@ my %commands = (
         if (($ARGV[1] // '') eq 'run') {
             my ($rbf) = grep { /\.rbf\z/ } map { $_->[0] } @done;
             die "No .rbf program in $file\n" unless $rbf;
-            $ev3->run_program($rbf);
-            print "started $rbf\n";
+            # a MakeCode program pauses the brick software: no reply comes
+            $ev3->run_program($rbf, reply => 0);
+            print "started $rbf (bluetooth is off until the program ends: back button)\n";
         }
     },
     rm    => sub { $ev3->delete_file(need('REMOTE')) },
