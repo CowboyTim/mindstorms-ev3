@@ -1,0 +1,14 @@
+# LEGO Mindstorms EV3 over USB without sudo.
+#
+# Gives the user logged in at the computer (uaccess) and members of the
+# plugdev group read and write access to the brick's HID interface, the
+# one mindstorms-ev3.pl --usb talks to. The file name must sort before
+# systemd's 73-seat-late.rules for uaccess to work.
+#
+# Install: see "USB without sudo" in README.md.
+
+# the brick's command interface (/dev/hidrawN)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0694", ATTRS{idProduct}=="0005", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# the raw USB device (/dev/bus/usb/...), for libusb based tools
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0694", ATTR{idProduct}=="0005", MODE="0660", GROUP="plugdev", TAG+="uaccess"

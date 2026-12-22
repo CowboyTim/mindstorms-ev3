@@ -14,7 +14,7 @@ firmware. Pure Perl, core modules only: no `Net::Bluetooth` or other XS.
 | Bluetooth | RFCOMM socket, channel 1 (Linux bluez) | yes, firmware V1.10E |
 | Serial device | e.g. `/dev/rfcomm0` bound with `rfcomm` | no |
 | Wi-Fi | TCP 5555, found by its UDP beacon on 3015 | no |
-| USB | Linux hidraw (`/dev/hidrawN`), found automatically | no |
+| USB | Linux hidraw (`/dev/hidrawN`), found automatically | yes, without sudo using the udev rule |
 
 Pair the brick first (`bluetoothctl`, PIN `1234` by default). Only one
 program can be connected to the brick at a time.
@@ -24,6 +24,42 @@ few seconds, until the link drops. Connecting waits for that, so separate
 runs of the tool take about 5 seconds longer each. A script that keeps one
 `LEGO::EV3` object open doesn't have that wait.
 
+### USB without sudo
+
+By default only root can open the brick's USB device (`/dev/hidrawN`). The
+udev rule in `udev/70-lego-ev3.rules` gives access to the user logged in at
+the computer, and to members of the `plugdev` group (for logins over SSH).
+
+1. Install the rule and reload udev:
+
+   ```
+   sudo install -m 644 udev/70-lego-ev3.rules /etc/udev/rules.d/
+   sudo udevadm control --reload-rules
+   ```
+
+2. Unplug the brick and plug it in again, or apply the rule to the device
+   that is already there:
+
+   ```
+   sudo udevadm trigger --action=add --subsystem-match=hidraw
+   ```
+
+3. For access over SSH, or without a desktop session, add yourself to
+   `plugdev` and log in again. Debian and Ubuntu have the group already; on
+   other distributions create it first with `sudo groupadd --system plugdev`.
+
+   ```
+   sudo usermod -aG plugdev $USER
+   ```
+
+Check that it worked: `./mindstorms-ev3.pl --usb battery` runs without
+`sudo`. To see the permissions, find the brick's device with
+`grep -l 0694 /sys/class/hidraw/*/device/uevent`. Then run `ls -l` on its
+`/dev/hidrawN`: it should belong to group `plugdev` with mode `crw-rw----`.
+`getfacl` on it should list your user, if you're logged in at the computer.
+If it doesn't work, `udevadm test /sys/class/hidraw/hidrawN` shows which
+rules apply and any error in them.
+
 ## Command line
 
 ```
@@ -31,7 +67,7 @@ runs of the tool take about 5 seconds longer each. A script that keeps one
 ./mindstorms-ev3.pl -a 00:16:53:AA:BB:CC info
 EV3_ADDRESS=00:16:53:AA:BB:CC ./mindstorms-ev3.pl sensors
 ./mindstorms-ev3.pl --usb battery
-./mindstorms-ev3.pl --wifi 192.168.1.20 --serial-number 00165351AABB ls
+./mindstorms-ev3.pl --host 192.168.1.20 --serial-number 00165351AABB ls
 ./mindstorms-ev3.pl motor BC speed 40
 ./mindstorms-ev3.pl sync BC 40 0 720       # drive straight for two wheel turns
 ./mindstorms-ev3.pl sensor 3 color

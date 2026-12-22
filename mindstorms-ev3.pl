@@ -11,16 +11,16 @@ use Getopt::Long qw(:config require_order bundling);
 use LEGO::EV3;
 
 my %o = (address => $ENV{EV3_ADDRESS} // '00:16:53:51:23:FF');
-GetOptions(\%o, 'address|a=s', 'channel=i', 'wifi|w:s', 'serial-number=s',
-           'usb|u:s', 'serial|s=s', 'layer=i', 'help|h')
+GetOptions(\%o, 'address|a=s', 'channel=i', 'wifi|w', 'host=s', 'serial-number=s',
+           'usb|u', 'device=s', 'serial|s=s', 'layer=i', 'help|h')
     or usage(2);
 usage(0) if $o{help};
 
 my %conn = (layer => $o{layer} // 0);
-if (defined $o{wifi}) {
-    %conn = (%conn, wifi => 1, host => ($o{wifi} eq '' ? undef : $o{wifi}), serial_number => $o{'serial-number'});
-} elsif (defined $o{usb}) {
-    %conn = (%conn, usb => ($o{usb} eq '' ? 1 : $o{usb}));
+if ($o{wifi} or defined $o{host}) {
+    %conn = (%conn, wifi => 1, host => $o{host}, serial_number => $o{'serial-number'});
+} elsif ($o{usb} or defined $o{device}) {
+    %conn = (%conn, usb => 1, device => $o{device});
 } elsif (defined $o{serial}) {
     %conn = (%conn, serial => $o{serial});
 } else {
@@ -177,9 +177,11 @@ usage: mindstorms-ev3.pl [connection] command [arguments]
 connection (default: bluetooth to $EV3_ADDRESS or 00:16:53:51:23:FF)
   -a, --address ADDR       bluetooth address of the brick
       --channel N          rfcomm channel (1)
-  -w, --wifi [HOST]        wifi; without HOST, wait for the brick's beacon
+  -w, --wifi               wifi; finds the brick by its beacon
+      --host HOST          wifi to this address (with --serial-number)
       --serial-number SN   serial number for wifi (from the beacon)
-  -u, --usb [DEVICE]       usb hidraw device (found automatically)
+  -u, --usb                usb; finds the brick's hidraw device
+      --device DEVICE      usb through this hidraw device, e.g. /dev/hidraw3
   -s, --serial DEVICE      serial device, e.g. /dev/rfcomm0
       --layer N            daisy chained brick 0..3
 
