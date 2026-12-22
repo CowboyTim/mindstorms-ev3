@@ -11,11 +11,22 @@ package LEGO::EV3;
 
 use strict; use warnings;
 
+use Errno qw(EINPROGRESS EAGAIN EWOULDBLOCK EINTR);
+use IO::Handle;
+use Socket qw(SOCK_STREAM SOL_SOCKET SO_ERROR);
+
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(
     LEGO_EV3_DIRECT_COMMAND_REPLY
     LEGO_EV3_DIRECT_COMMAND_NO_REPLY
 );
+
+# bluetooth (linux bluez) socket constants, not exported by Socket.pm
+use constant AF_BLUETOOTH             => 31;   # PF_BLUETOOTH
+use constant BTPROTO_RFCOMM           => 3;
+
+use constant CONNECT_TIMEOUT          => 10;   # seconds
+use constant REPLY_TIMEOUT            => 5;    # seconds
 
 # direct commands
 use constant LEGO_EV3_DIRECT_COMMAND_REPLY    => 0x00;
@@ -64,6 +75,8 @@ use constant LEGO_EV3_ILLEGAL_CONNECTION      => 0x0C;
 
 sub new {
     my ($class, $hwaddr) = @_;
+    die "Invalid bluetooth address: $hwaddr\n"
+        unless defined $hwaddr and $hwaddr =~ /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
     return bless {hwaddr => $hwaddr, channel => 1, _counter => 0}, $class;
 }
 
@@ -77,54 +90,113 @@ sub execute_ev3_command {
     # initialize and keep the bluetooth rfcomm connection
     my $fh = $self->init_ev3_comm();
 
-    # send command
-    my $wr = syswrite($fh, $msg);
-    if(!defined $wr or $wr == 0 or $wr != length($msg)){
-        delete $self->{_bt};
-        die "Error sending command: $!\n";
+    my $reply = eval {
+        # send command
+        my $wr = syswrite($fh, $msg);
+        die "Error sending command: $!\n"
+            if !defined $wr or $wr != length($msg);
+
+        # fetch reply only if we asked for one
+        $need_reply ? $self->read_reply($fh) : undef;
+    };
+    if ($@) {
+        # drop the connection so the next command reconnects
+        $self->close_ev3_comm();
+        die $@;
     }
+    return $reply;
+}
 
-    # return if we don't need a reply
-    return unless $need_reply;
+# RFCOMM reply: 2 byte little endian length, then <length> bytes
+sub read_reply {
+    my ($self, $fh) = @_;
+    my $hdr = $self->read_exact($fh, 2);
+    my $len = unpack('v', $hdr);
+    return $hdr if $len == 0;
+    return $hdr . $self->read_exact($fh, $len);
+}
 
-    # fetch reply if we asked for a reply
-    my ($rv, $rin, $rout) = (0, '', '');
-    vec($rin, fileno($fh), 1) = 1;
-    my $reply_data = '';
-    do {{
-        select my $rout = $rin, undef, undef, undef
-            or (!$!{EINTR} and die "Error select: $!\n");
-        $rv = sysread($fh, my $rbuf, 100);
-        if(!defined $rv){
-            delete $self->{_bt};
+sub read_exact {
+    my ($self, $fh, $n) = @_;
+    my $buf = '';
+    while (length($buf) < $n) {
+        my $rin = '';
+        vec($rin, fileno($fh), 1) = 1;
+        my $rout = $rin;
+        my $nfound = select($rout, undef, undef, REPLY_TIMEOUT);
+        if ($nfound < 0) {
+            next if $! == EINTR;
+            die "Error select: $!\n";
+        }
+        die "Timeout waiting for reply from EV3\n" if $nfound == 0;
+
+        my $got = sysread($fh, my $chunk, $n - length($buf));
+        if (!defined $got) {
+            next if $! == EAGAIN or $! == EWOULDBLOCK or $! == EINTR;
             die "Error receiving reply: $!\n";
         }
-        if($rv == 0){
-            delete $self->{_bt};
-            die "EOF: $!\n";
-        }
-        $reply_data .= $rbuf;
-    }} until $rv == 0;
-
-    return $reply_data if length($reply_data);
-    return;
+        die "EOF from EV3 while waiting for reply\n" if $got == 0;
+        $buf .= $chunk;
+    }
+    return $buf;
 }
 
 sub init_ev3_comm {
     my ($self) = @_;
     return $self->{_bt} if defined $self->{_bt};
-    eval {require Net::Bluetooth};
-    die $@ if $@;
-    my $rf_comm = Net::Bluetooth->newsocket("RFCOMM")
+
+    socket(my $sock, AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM)
         or die "Error creating rfcomm socket for $self->{hwaddr}: $!\n";
-    $rf_comm->connect($self->{hwaddr}, $self->{channel}//1) != 0
-        and die "Error connecting to rfcomm for $self->{hwaddr}: $!\n";
-    my $bt_socket = $rf_comm->perlfh();
-    $bt_socket->autoflush(1);
-    $bt_socket->blocking(0);
+    $sock->autoflush(1);
+    $sock->blocking(0);
+
+    # non-blocking connect with a timeout
+    my $addr = $self->sockaddr_rc();
+    if (!connect($sock, $addr)) {
+        die "Error connecting to rfcomm for $self->{hwaddr}: $!\n"
+            unless $! == EINPROGRESS or $! == EAGAIN;
+
+        my $win = '';
+        vec($win, fileno($sock), 1) = 1;
+        my $wout = $win;
+        my $nfound = select(undef, $wout, undef, CONNECT_TIMEOUT);
+        if ($nfound <= 0) {
+            close($sock);
+            die "Timeout connecting to rfcomm for $self->{hwaddr}\n" if $nfound == 0;
+            die "Error select while connecting: $!\n";
+        }
+
+        my $err = unpack('i', getsockopt($sock, SOL_SOCKET, SO_ERROR));
+        if ($err) {
+            close($sock);
+            $! = $err;
+            die "Error connecting to rfcomm for $self->{hwaddr}: $!\n";
+        }
+    }
+
     $SIG{PIPE} = 'IGNORE';
-    $self->{_bt} = $bt_socket;
-    return $bt_socket;
+    $self->{_bt} = $sock;
+    return $sock;
+}
+
+# struct sockaddr_rc { sa_family_t family; bdaddr_t bdaddr; uint8_t channel; }
+# bdaddr_t is stored little endian, i.e. the octets in reverse order
+sub sockaddr_rc {
+    my ($self) = @_;
+    my $bdaddr = scalar reverse pack('H*', join('', split /:/, $self->{hwaddr}));
+    return pack('S a6 C x', AF_BLUETOOTH, $bdaddr, $self->{channel} // 1);
+}
+
+sub close_ev3_comm {
+    my ($self) = @_;
+    my $fh = delete $self->{_bt};
+    close($fh) if defined $fh;
+    return;
+}
+
+sub DESTROY {
+    my ($self) = @_;
+    $self->close_ev3_comm();
 }
 
 sub play_tone {
