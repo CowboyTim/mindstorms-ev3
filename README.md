@@ -154,6 +154,22 @@ Statements: `clear`, `print`, `print_number`, `set`, `add`, `subtract`,
 `wait_button`, `motor`, `stop`, `read_sensor`; anything else with
 `op($opcode, @params)`. See `examples/count-demo.pl`.
 
+### Compiling programs from the IDE
+
+`LEGO::EV3::Compiler` compiles a program in the IDE's program format (the
+Program IR, `mindstorms-basic/docs/ir.md`) to an `.rbf`. It's the reference
+for the IDE's JavaScript compiler, which gives the same bytes; the examples
+are in `mindstorms-basic/programs/`.
+
+```sh
+perl mindstorms-ev3.pl compile mindstorms-basic/programs/square.json    # writes square.rbf
+perl mindstorms-ev3.pl load mindstorms-basic/programs/square.json run   # upload to ../prjs/square/ and start
+```
+
+Not compiled yet: `send` and `receive` (mailboxes).
+
+### Raw opcodes
+
 Opcodes that aren't wrapped can be sent directly:
 
 ```perl

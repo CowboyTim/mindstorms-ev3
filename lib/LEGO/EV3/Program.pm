@@ -21,6 +21,8 @@ use LEGO::EV3::Command qw(LC LC2 LC4 LCS);
 
 # opcodes (lms2012 bytecodes.h) used by programs
 use constant {
+    opRETURN       => 0x08,
+    opCALL         => 0x09,
     opOBJECT_END   => 0x0A,
     opMOVE32_F     => 0x3B,
     opMOVEF_F      => 0x3F,
@@ -58,8 +60,26 @@ sub _raw { my $b = shift; return bless \$b, 'LEGO::EV3::Param' }
 
 sub new {
     my ($class, %opt) = @_;
-    return bless {code => '', globals => 0, locals => 0, vars => {},
-                  labels => {}, fixups => [], temps => 0}, $class;
+    # globals and variables are shared with the subroutine objects
+    return bless {code => '', locals => 0, labels => {}, fixups => [], temps => 0,
+                  shared => {globals => 0, vars => {}}, subs => []}, $class;
+}
+
+# a subroutine object (SUBCALL) with its own code, labels and locals; it
+# shares the program's variables. Run it with call($sub).
+sub subroutine {
+    my ($self) = @_;
+    croak "Subroutines belong to the main program" if $self->{id};
+    # the code starts with the number of parameters: none
+    my $sub = bless {code => "\x00", locals => 0, labels => {}, fixups => [], temps => 0,
+                     shared => $self->{shared}, id => 2 + @{$self->{subs}}}, ref $self;
+    push @{$self->{subs}}, $sub;
+    return $sub;
+}
+
+sub call {
+    my ($self, $sub) = @_;
+    return $self->op(opCALL, LC2($sub->{id}), 0);
 }
 
 # ---- assembler ---------------------------------------------------------------
@@ -81,16 +101,17 @@ sub _lv { my $i = shift; return _raw($i <= 31 ? pack('C', 0x40 | $i) : $i <= 255
 
 sub _alloc {
     my ($self, $space, $size) = @_;
-    my $off = $self->{$space};
+    my $owner = $space eq 'globals' ? $self->{shared} : $self;
+    my $off = $owner->{$space};
     $off += $size - $off % $size if $size > 1 and $off % $size;
-    $self->{$space} = $off + $size;
+    $owner->{$space} = $off + $size;
     return $off;
 }
 
 # a named program variable (a float, 4 bytes, in the global space)
 sub var {
     my ($self, $name) = @_;
-    return $self->{vars}{$name} //= _gv($self->_alloc('globals', 4));
+    return $self->{shared}{vars}{$name} //= _gv($self->_alloc('globals', 4));
 }
 
 # scratch space in the local space: float/int32 (4 bytes) or int8 (1 byte)
@@ -139,10 +160,10 @@ sub jump_if {
     return $self->_jump($op, $label, $pa, $pb);
 }
 
-# the program image (.rbf)
-sub image {
+# an object's code with its jumps filled in
+sub _object_code {
     my ($self) = @_;
-    my $code = $self->{code} . pack('C', opOBJECT_END);
+    my $code = $self->{code} . ($self->{id} ? pack('C', opRETURN) : '') . pack('C', opOBJECT_END);
     for my $f (@{$self->{fixups}}) {
         my ($at, $label) = @$f;
         my $target = $self->{labels}{$label} // croak "Undefined label: $label";
@@ -150,10 +171,25 @@ sub image {
         croak "Jump too far: $offset" if $offset < -32768 or $offset > 32767;
         substr($code, $at, 2) = pack 's<', $offset;
     }
-    my $size = IMAGE_HEADER + OBJECT_HEADER + length $code;
-    return 'LEGO' . pack('VvvV', $size, VERSION, 1, $self->{globals})
-         . pack('VvvV', IMAGE_HEADER + OBJECT_HEADER, 0, 0, $self->{locals})
-         . $code;
+    return $code;
+}
+
+# the program image (.rbf): the main thread, then the subroutines
+sub image {
+    my ($self) = @_;
+    croak "Build the image from the main program" if $self->{id};
+    my @objects = ($self, @{$self->{subs}});
+    my $offset = IMAGE_HEADER + OBJECT_HEADER * @objects;
+    my ($headers, $codes) = ('', '');
+    for my $o (@objects) {
+        my $code = $o->_object_code;
+        # a thread starts running; a subroutine (trigger count 1) waits for a call
+        $headers .= pack('VvvV', $offset, 0, $o->{id} ? 1 : 0, $o->{locals});
+        $codes .= $code;
+        $offset += length $code;
+    }
+    return 'LEGO' . pack('VvvV', $offset, VERSION, scalar @objects, $self->{shared}{globals})
+         . $headers . $codes;
 }
 
 # ---- statements --------------------------------------------------------------

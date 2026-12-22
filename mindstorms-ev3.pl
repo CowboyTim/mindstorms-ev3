@@ -16,6 +16,20 @@ GetOptions(\%o, 'address|a=s', 'channel=i', 'wifi|w', 'host=s', 'serial-number=s
     or usage(2);
 usage(0) if $o{help};
 
+# compile a program IR (.json) without a brick
+if (($ARGV[0] // '') eq 'compile') {
+    my (undef, $in, $out) = @ARGV;
+    die "Usage: $0 compile PROGRAM.json [OUT.rbf]\n" unless defined $in;
+    my $rbf = compile_ir($in);
+    ($out //= $in) =~ s/\.json\z//;
+    $out .= '.rbf' unless $out =~ /\.rbf\z/;
+    open(my $fh, '>:raw', $out) or die "Error writing $out: $!\n";
+    print $fh $rbf;
+    close($fh) or die "Error writing $out: $!\n";
+    printf "%s: %d bytes\n", $out, length $rbf;
+    exit 0;
+}
+
 my %conn = (layer => $o{layer} // 0);
 if ($o{wifi} or defined $o{host}) {
     %conn = (%conn, wifi => 1, host => $o{host}, serial_number => $o{'serial-number'});
@@ -131,6 +145,20 @@ my %commands = (
             print "started $rbf (bluetooth is off until the program ends: back button)\n";
         }
     },
+    load => sub {
+        # compile, upload to ../prjs/NAME/NAME.rbf and optionally start
+        my $in = need('PROGRAM.json');
+        my $name = $ARGV[1] && $ARGV[1] ne 'run' ? $ARGV[1] : program_name($in);
+        die "Program names are letters, digits, - and _\n" unless $name =~ /^[\w-]{1,32}\z/;
+        my $rbf = compile_ir($in);
+        my $remote = "../prjs/$name/$name.rbf";
+        $ev3->put_file($remote, $rbf);
+        printf "%-45s %7d bytes\n", $remote, length $rbf;
+        if (grep { $_ eq 'run' } @ARGV[1 .. $#ARGV]) {
+            $ev3->run_program($remote);
+            print "started $remote\n";
+        }
+    },
     rm    => sub { $ev3->delete_file(need('REMOTE')) },
     mkdir => sub { $ev3->make_dir(need('REMOTE')) },
     run   => sub { $ev3->run_program(need('PROGRAM')) },
@@ -199,6 +227,8 @@ commands
   ls [PATH]  get REMOTE [LOCAL]  put LOCAL REMOTE  rm REMOTE  mkdir PATH
   run PROGRAM.rbf             stop                     status
   upload-uf2 FILE.uf2 [run]   upload a MakeCode program (and start it)
+  compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
+  load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
 
 LED patterns: off green red orange, with _flash or _pulse
@@ -206,4 +236,30 @@ Sensor ports 1-4, motor ports A-D; modes by number or name (reflect, ambient,
 color, cm, angle, rate, proximity, touch, ...)
 EOF
     exit $exit;
+}
+
+sub read_text {
+    my ($file) = @_;
+    open(my $fh, '<:encoding(UTF-8)', $file) or die "Error reading $file: $!\n";
+    local $/;
+    return scalar <$fh>;
+}
+
+# a program IR (mindstorms-basic/docs/ir.md) to .rbf bytes
+sub compile_ir {
+    my ($file) = @_;
+    require LEGO::EV3::Compiler;
+    my $rbf = eval { LEGO::EV3::Compiler->compile_json(read_text($file))->image };
+    die "$file: $@" unless defined $rbf;
+    return $rbf;
+}
+
+sub program_name {
+    my ($file) = @_;
+    require JSON::PP;
+    my $name = eval { JSON::PP->new->decode(read_text($file))->{name} };
+    ($name //= $file) =~ s{.*/}{};
+    $name =~ s/\.json\z//;
+    $name =~ s/[^\w-]+/_/g;
+    return $name;
 }

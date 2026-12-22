@@ -1,0 +1,63 @@
+use strict; use warnings;
+use Test::More;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use JSON::PP ();
+use LEGO::EV3::Compiler;
+
+my $programs = "$FindBin::Bin/../mindstorms-basic/programs";
+sub slurp { my ($f, $layer) = @_; open my $fh, "<$layer", $f or die "$f: $!"; local $/; return scalar <$fh> }
+sub hexes { my $h = unpack 'H*', shift; $h =~ s/(..)(?!$)/$1 /g; return $h }
+sub code {
+    # the code of the main object of a one-object program, without OBJECT_END
+    my ($body, %extra) = @_;
+    my $image = LEGO::EV3::Compiler->compile({version => 1, body => $body, %extra})->image;
+    return hexes(substr($image, 28, -1));
+}
+
+# float constants are the IEEE 754 bits
+is hexes(${LEGO::EV3::Compiler::F(4)}), '83 00 00 80 40', '4.0 as float bits';
+is hexes(${LEGO::EV3::Compiler::F(-2.5)}), '83 00 00 20 c0', '-2.5 as float bits';
+is hexes(${LEGO::EV3::Compiler::F(0)}), '00', '0.0 is all zero bits';
+
+is code([{type => 'set', var => 'X', value => 2.5}]), '3f 83 00 00 20 40 60', 'set from a constant';
+is code([{type => 'set', var => 'X', value => {op => '+', left => {var => 'X'}, right => 1}}]),
+    '13 60 83 00 00 80 3f 40 3f 40 60', 'arithmetic goes through a temp';
+is code([{type => 'motor', ports => 'BC', speed => 150}]),
+    'a5 00 06 81 64 a6 00 06 a3 00 0f 00', 'speed is clamped; motors coast at the end';
+is code([{type => 'motor', ports => 'A', speed => -30, degrees => -360}]),
+    'ae 00 01 22 00 82 68 01 00 01 aa 00 01 a3 00 0f 00', 'degrees are positive, then wait';
+is code([{type => 'light', color => 'red', mode => 'pulse'}, {type => 'light', color => 'off', mode => 'flash'}]),
+    '82 1b 08 82 1b 00', 'light patterns';
+is code([{type => 'if', cond => {op => '<', left => {sensor => 'distance', port => 4}, right => 20},
+          then => [{type => 'beep'}]}]),
+    '99 1d 00 03 00 00 01 40 7b 40 83 00 00 a0 41 82 0a 00 94 01 1e 82 e8 03 82 c8 00 96',
+    'IF jumps past the body on the opposite comparison';
+
+# procedures are subroutine objects, created in name order
+my $image = LEGO::EV3::Compiler->compile({version => 1, body => [{type => 'call', name => 'B'}],
+    procedures => {B => [{type => 'clear'}], A => [{type => 'end'}]}})->image;
+my ($size, $version, $objects, $globals) = unpack 'x4 V v v V', $image;
+is $objects, 3, 'main and two subroutines';
+my @headers = map { [unpack 'V v v V', substr($image, 16 + 12 * $_, 12)] } 0 .. 2;
+is_deeply [map { $_->[2] } @headers], [0, 1, 1], 'subroutines wait to be called';
+is substr($image, $headers[2][0], 1), "\x00", 'a subroutine starts with its parameter count';
+like hexes(substr($image, $headers[0][0], $headers[1][0] - $headers[0][0])), qr/^(\S\S )*09 82 03 00 00 /,
+    'CALL the object of procedure B (id 3)';
+is substr($image, $headers[2][0] - 2, 2), "\x08\x0A", 'subroutines end with RETURN';
+
+# the example programs give the bytes in programs/*.rbf, which the
+# JavaScript compiler must match
+for my $json (sort glob "$programs/*.json") {
+    (my $name = $json) =~ s{.*/|\.json$}{}g;
+    my $ir = JSON::PP->new->decode(slurp($json, ':encoding(UTF-8)'));
+    my $rbf = eval { LEGO::EV3::Compiler->compile($ir)->image };
+    if (-e "$programs/$name.rbf") {
+        ok defined $rbf && $rbf eq slurp("$programs/$name.rbf", ':raw'), "$name compiles to $name.rbf"
+            or diag $@;
+    } else {
+        like $@, qr/can't do "(send|receive)" yet/, "$name needs mailboxes, not done yet";
+    }
+}
+
+done_testing;
