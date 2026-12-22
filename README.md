@@ -91,6 +91,33 @@ What it covers:
   brick, and receive messages from it.
 - **Daisy chaining:** select a brick in the chain with `layer => 1..3`.
 
+## Writing programs for the brick
+
+`LEGO::EV3::Program` builds `.rbf` programs, the bytecode the LEGO firmware
+runs itself. No MakeCode is needed, and the brick stays reachable over
+Bluetooth while the program runs.
+
+```perl
+use LEGO::EV3::Program;
+
+my $p = LEGO::EV3::Program->new;
+my $n = $p->var('n');
+$p->clear->light('orange')->print(1, 'Hello from Perl!')->set($n, 0);
+$p->label('loop');
+$p->add($n, 1)->print_number(3, $n)->beep(10, 440, 100)->wait(500);
+$p->jump_if('LT', $n, 5, 'loop');
+$p->wait_button('enter')->light('green');
+
+$ev3->put_file('../prjs/Count/Count.rbf', $p->image);
+$ev3->run_program('../prjs/Count/Count.rbf');
+my $uf2 = $p->uf2('Count');    # or a .uf2 for the brick's USB drive
+```
+
+Statements: `clear`, `print`, `print_number`, `set`, `add`, `subtract`,
+`multiply`, `divide`, `label`, `jump`, `jump_if`, `light`, `beep`, `wait`,
+`wait_button`, `motor`, `stop`, `read_sensor`; anything else with
+`op($opcode, @params)`. See `examples/count-demo.pl`.
+
 Opcodes that aren't wrapped can be sent directly:
 
 ```perl

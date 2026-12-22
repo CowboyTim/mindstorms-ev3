@@ -52,6 +52,32 @@ sub parse {
     return map { $files{$_} } @order;
 }
 
+# build a file container UF2 from (name => data) pairs, laid out as
+# MakeCode does: 256 bytes of a file per block, the file name after them
+sub build {
+    my ($class, @pairs) = @_;
+    @pairs = @{$pairs[0]} if @pairs == 1 and ref $pairs[0] eq 'ARRAY';
+    croak "Give name => data pairs" if @pairs % 2;
+    my @blocks;
+    while (my ($name, $data) = splice @pairs, 0, 2) {
+        croak "File name too long for UF2: $name" if length($name) + 1 > MAX_PAYLOAD - 256;
+        for (my $off = 0; $off < length($data) || $off == 0; $off += 256) {
+            push @blocks, [$name, $off, substr($data, $off, 256), length $data];
+            last if length $data == 0;
+        }
+    }
+    my $uf2 = '';
+    for my $i (0 .. $#blocks) {
+        my ($name, $off, $chunk, $size) = @{$blocks[$i]};
+        $chunk .= "\0" x (256 - length $chunk);   # padded, as MakeCode does
+        my $b = pack('V8', MAGIC_START0, MAGIC_START1, FLAG_CONTAINER, $off, length $chunk, $i, scalar @blocks, $size)
+              . $chunk . $name . "\0";
+        $b .= "\0" x (BLOCK_SIZE - 4 - length $b);
+        $uf2 .= $b . pack('V', MAGIC_END);
+    }
+    return $uf2;
+}
+
 sub read_file {
     my ($class, $path) = @_;
     open(my $fh, '<:raw', $path) or croak "Error reading $path: $!";
