@@ -1,217 +1,194 @@
 #!/usr/bin/perl
 
-use strict; use warnings;
-
-my $ev3 = LEGO::EV3->new("00:16:53:51:23:FF");
-
-#$ev3->execute_ev3_command(LEGO::EV3::play_tone(2, 1000, 1000));
-$ev3->execute_ev3_command(LEGO::EV3::play_tone());
-
-package LEGO::EV3;
+# command line tool for a LEGO Mindstorms EV3 brick, see --help
 
 use strict; use warnings;
 
-use Errno qw(EINPROGRESS EAGAIN EWOULDBLOCK EINTR);
-use IO::Handle;
-use Socket qw(SOCK_STREAM SOL_SOCKET SO_ERROR);
+use FindBin;
+use lib "$FindBin::Bin/lib";
 
-our @ISA = qw(Exporter);
-our @EXPORT_OK = qw(
-    LEGO_EV3_DIRECT_COMMAND_REPLY
-    LEGO_EV3_DIRECT_COMMAND_NO_REPLY
+use Getopt::Long qw(:config require_order bundling);
+use LEGO::EV3;
+
+my %o = (address => $ENV{EV3_ADDRESS} // '00:16:53:51:23:FF');
+GetOptions(\%o, 'address|a=s', 'channel=i', 'wifi|w:s', 'serial-number=s',
+           'usb|u:s', 'serial|s=s', 'layer=i', 'help|h')
+    or usage(2);
+usage(0) if $o{help};
+
+my %conn = (layer => $o{layer} // 0);
+if (defined $o{wifi}) {
+    %conn = (%conn, wifi => 1, host => ($o{wifi} eq '' ? undef : $o{wifi}), serial_number => $o{'serial-number'});
+} elsif (defined $o{usb}) {
+    %conn = (%conn, usb => ($o{usb} eq '' ? 1 : $o{usb}));
+} elsif (defined $o{serial}) {
+    %conn = (%conn, serial => $o{serial});
+} else {
+    %conn = (%conn, bluetooth => $o{address}, channel => $o{channel});
+}
+my $ev3 = LEGO::EV3->new(%conn);
+
+my $cmd = shift(@ARGV) // 'tone';
+my %commands = (
+    ping => sub { $ev3->ping; print "ok\n" },
+    info => sub {
+        my $i = $ev3->info;
+        printf "%-16s %s\n", $_, $i->{$_} // '' for qw(name firmware firmware_build hardware os);
+        printf "%-16s %.2f V, %.3f A, %d%%\n", 'battery', @{$i}{qw(battery_voltage battery_current battery_level)};
+        printf "%-16s %d KB free of %d KB\n", 'memory', @{$i}{qw(memory_free memory_total)};
+        printf "%-16s %s\n", 'sd card', $i->{sdcard} ? "$i->{sdcard_free} KB free of $i->{sdcard_total} KB" : 'none';
+        printf "%-16s %d%%\n", 'volume', $i->{volume};
+        printf "%-16s %s\n", 'sleep', $i->{sleep_minutes} ? "$i->{sleep_minutes} min" : 'never';
+    },
+    tone   => sub { $ev3->play_tone($ARGV[0] // 2, $ARGV[1] // 1000, $ARGV[2] // 100) },
+    sound  => sub { $ev3->play_sound(need('FILE'), $ARGV[1] // 50) },
+    'stop-sound' => sub { $ev3->stop_sound },
+    volume => sub { @ARGV ? $ev3->set_volume($ARGV[0]) : print $ev3->volume, "\n" },
+    led    => sub { $ev3->set_led(need('PATTERN')) },
+    buttons => sub { print join(' ', $ev3->buttons) || 'none', "\n" },
+    display => sub { $ev3->display_text(@ARGV) },
+    clear  => sub { $ev3->display_clear },
+    name   => sub { @ARGV ? $ev3->set_brick_name($ARGV[0]) : print $ev3->brick_name, "\n" },
+    sleep  => sub { @ARGV ? $ev3->set_sleep_minutes($ARGV[0]) : print $ev3->sleep_minutes, "\n" },
+    battery => sub { printf "%.2f V, %.3f A, %d%%\n", $ev3->battery_voltage, $ev3->battery_current, $ev3->battery_level },
+
+    motor => sub {
+        my ($ports, $what, @a) = (need('PORTS'), $ARGV[1] // 'read', @ARGV[2..$#ARGV]);
+        my %m = (
+            speed => sub { $ev3->motor_speed($ports, $a[0] // 50) },
+            power => sub { $ev3->motor_power($ports, $a[0] // 50) },
+            stop  => sub { $ev3->motor_stop($ports, ($a[0] // '') eq 'brake') },
+            step  => sub { $ev3->motor_step_speed($ports, $a[0] // 50, 0, $a[1] // 360, 0, 1); $ev3->motor_wait($ports) },
+            time  => sub { $ev3->motor_time_speed($ports, $a[0] // 50, 0, $a[1] // 1000, 0, 1); $ev3->motor_wait($ports) },
+            reset => sub { $ev3->motor_reset($ports); $ev3->motor_clear_count($ports) },
+            read  => sub { for my $p (split //, uc $ports) { printf "%s: speed %d, position %d\n", $p, $ev3->motor_read($p) } },
+        );
+        ($m{$what} // usage(2))->();
+    },
+    sync => sub {
+        my ($ports, $speed, $turn, $deg) = (need('PORTS'), $ARGV[1] // 50, $ARGV[2] // 0, $ARGV[3] // 360);
+        $ev3->motor_step_sync($ports, $speed, $turn, $deg, 1);
+        $ev3->motor_wait($ports);
+    },
+    'stop-all' => sub { $ev3->stop_all },
+
+    sensors => sub {
+        my $d = $ev3->devices;
+        my $found = 0;
+        for my $p (qw(1 2 3 4 A B C D)) {
+            my $t = $d->{$p};
+            next if $t == LEGO::EV3::TYPE_NONE;
+            my $desc = $LEGO::EV3::DEVICE_TYPES{$t} // "type $t";
+            my $extra = '';
+            if ($t != LEGO::EV3::TYPE_ERROR) {
+                my (undef, $mode) = $ev3->sensor_type_mode($p);
+                $extra = sprintf ", mode %d (%s), value %s", $mode, $ev3->sensor_mode_name($p, $mode),
+                    join(' ', map { fmt($_) } $ev3->sensor_read($p));
+            }
+            print "$p: $desc$extra\n";
+            $found++;
+        }
+        print "no sensors or motors connected\n" unless $found;
+    },
+    sensor => sub {
+        my $p = need('PORT');
+        my @v = $ev3->sensor_read($p, $ARGV[1], $ARGV[2] // 1);
+        print join(' ', map { fmt($_) } @v), "\n";
+    },
+
+    ls => sub {
+        for my $e ($ev3->list_files($ARGV[0])) {
+            print $e->{dir} ? "$e->{name}/\n" : sprintf("%8d  %s\n", $e->{size} // 0, $e->{name});
+        }
+    },
+    get => sub {
+        my $remote = need('REMOTE');
+        my $data = $ev3->get_file($remote);
+        if (defined $ARGV[1] and $ARGV[1] ne '-') {
+            open(my $fh, '>:raw', $ARGV[1]) or die "Error writing $ARGV[1]: $!\n";
+            print $fh $data;
+            close($fh) or die "Error writing $ARGV[1]: $!\n";
+        } else {
+            binmode STDOUT;
+            print $data;
+        }
+    },
+    put => sub {
+        my ($local, $remote) = (need('LOCAL'), $ARGV[1] // die "Missing REMOTE\n");
+        open(my $fh, '<:raw', $local) or die "Error reading $local: $!\n";
+        my $data = do { local $/; <$fh> };
+        printf "%d bytes written\n", $ev3->put_file($remote, $data);
+    },
+    rm    => sub { $ev3->delete_file(need('REMOTE')) },
+    mkdir => sub { $ev3->make_dir(need('REMOTE')) },
+    run   => sub { $ev3->run_program(need('PROGRAM')) },
+    stop  => sub { $ev3->stop_program },
+    status => sub { print $ev3->program_status, "\n" },
+
+    send => sub {
+        my ($box, $val) = (need('MAILBOX'), $ARGV[1] // die "Missing VALUE\n");
+        my $type = $ARGV[2] // 'text';
+        $type eq 'number' ? $ev3->mailbox_send_number($box, $val)
+      : $type eq 'logic'  ? $ev3->mailbox_send_logic($box, $val)
+      :                     $ev3->mailbox_send_text($box, $val);
+    },
+    recv => sub {
+        my ($box, $payload) = $ev3->mailbox_read($ARGV[0] // 10);
+        die "No message received\n" unless defined $box;
+        my $text = LEGO::EV3::mailbox_decode_text($payload);
+        my $shown = $text =~ /^[[:print:]]*\z/ && length($payload) != 4 ? $text
+                  : length($payload) == 4 ? fmt(LEGO::EV3::mailbox_decode_number($payload))
+                  : unpack('H*', $payload);
+        print "$box: $shown\n";
+    },
 );
 
-# bluetooth (linux bluez) socket constants, not exported by Socket.pm
-use constant AF_BLUETOOTH             => 31;   # PF_BLUETOOTH
-use constant BTPROTO_RFCOMM           => 3;
+my $code = $commands{$cmd} or do { warn "Unknown command: $cmd\n"; usage(2) };
+$code->();
+exit 0;
 
-use constant CONNECT_TIMEOUT          => 10;   # seconds
-use constant REPLY_TIMEOUT            => 5;    # seconds
-
-# direct commands
-use constant LEGO_EV3_DIRECT_COMMAND_REPLY    => 0x00;
-use constant LEGO_EV3_DIRECT_COMMAND_NO_REPLY => 0x80;
-use constant LEGO_EV3_DIRECT_COMMAND_DATA8    => 0x81;
-use constant LEGO_EV3_DIRECT_COMMAND_DATA16   => 0x82;
-use constant LEGO_EV3_OP_SOUND                => 0x94;
-use constant LEGO_EV3_OP_SOUND_TONE           => 0x01;
-
-# system commands
-use constant LEGO_EV3_SYSTEM_COMMAND_REPLY    => 0x01;
-use constant LEGO_EV3_SYSTEM_COMMAND_NO_REPLY => 0x81;
-use constant LEGO_EV3_BEGIN_DOWNLOAD          => 0x92;
-use constant LEGO_EV3_CONTINUE_DOWNLOAD       => 0x93;
-use constant LEGO_EV3_BEGIN_UPLOAD            => 0x94;
-use constant LEGO_EV3_CONTINUE_UPLOAD         => 0x95;
-use constant LEGO_EV3_BEGIN_GETFILE           => 0x96;
-use constant LEGO_EV3_CONTINUE_GETFILE        => 0x97;
-use constant LEGO_EV3_CLOSE_FILEHANDLE        => 0x98;
-use constant LEGO_EV3_LIST_FILES              => 0x99;
-use constant LEGO_EV3_CONTINUE_LIST_FILES     => 0x9A;
-use constant LEGO_EV3_CREATE_DIR              => 0x9B;
-use constant LEGO_EV3_DELETE_FILE             => 0x9C;
-use constant LEGO_EV3_LIST_OPEN_HANDLES       => 0x9D;
-use constant LEGO_EV3_WRITEMAILBOX            => 0x9E;
-use constant LEGO_EV3_BLUETOOTHPIN            => 0x9F;
-use constant LEGO_EV3_ENTERFWUPDATE           => 0xA0;
-
-# system command reply types
-use constant LEGO_EV3_SYSTEM_REPLY            => 0x03;
-use constant LEGO_EV3_SYSTEM_NO_REPLY         => 0x05;
-use constant LEGO_EV3_SUCCESS                 => 0x00;
-use constant LEGO_EV3_UNKNOWN_HANDLE          => 0x01;
-use constant LEGO_EV3_HANDLE_NOT_READY        => 0x02;
-use constant LEGO_EV3_CORRUPT_FILE            => 0x03;
-use constant LEGO_EV3_NO_HANDLES_AVAILABLE    => 0x04;
-use constant LEGO_EV3_NO_PERMISSION           => 0x05;
-use constant LEGO_EV3_ILLEGAL_PATH            => 0x06;
-use constant LEGO_EV3_FILE_EXITS              => 0x07;
-use constant LEGO_EV3_END_OF_FILE             => 0x08;
-use constant LEGO_EV3_SIZE_ERROR              => 0x09;
-use constant LEGO_EV3_UNKNOWN_ERROR           => 0x0A;
-use constant LEGO_EV3_ILLEGAL_FILENAME        => 0x0B;
-use constant LEGO_EV3_ILLEGAL_CONNECTION      => 0x0C;
-
-
-sub new {
-    my ($class, $hwaddr) = @_;
-    die "Invalid bluetooth address: $hwaddr\n"
-        unless defined $hwaddr and $hwaddr =~ /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
-    return bless {hwaddr => $hwaddr, channel => 1, _counter => 0}, $class;
+sub need {
+    my ($what) = @_;
+    return $ARGV[0] // die "Missing $what\n";
 }
 
-sub execute_ev3_command {
-    my ($self, $msg, $need_reply) = @_;
-
-    return unless length($msg);
-    ($msg, $need_reply) = $self->make_ev3_command($msg, $need_reply);
-    return unless length($msg);
-
-    # initialize and keep the bluetooth rfcomm connection
-    my $fh = $self->init_ev3_comm();
-
-    my $reply = eval {
-        # send command
-        my $wr = syswrite($fh, $msg);
-        die "Error sending command: $!\n"
-            if !defined $wr or $wr != length($msg);
-
-        # fetch reply only if we asked for one
-        $need_reply ? $self->read_reply($fh) : undef;
-    };
-    if ($@) {
-        # drop the connection so the next command reconnects
-        $self->close_ev3_comm();
-        die $@;
-    }
-    return $reply;
+sub fmt {
+    my ($v) = @_;
+    return $v == int($v) ? int($v) : sprintf('%.2f', $v);
 }
 
-# RFCOMM reply: 2 byte little endian length, then <length> bytes
-sub read_reply {
-    my ($self, $fh) = @_;
-    my $hdr = $self->read_exact($fh, 2);
-    my $len = unpack('v', $hdr);
-    return $hdr if $len == 0;
-    return $hdr . $self->read_exact($fh, $len);
-}
+sub usage {
+    my ($exit) = @_;
+    print <<'EOF';
+usage: mindstorms-ev3.pl [connection] command [arguments]
 
-sub read_exact {
-    my ($self, $fh, $n) = @_;
-    my $buf = '';
-    while (length($buf) < $n) {
-        my $rin = '';
-        vec($rin, fileno($fh), 1) = 1;
-        my $rout = $rin;
-        my $nfound = select($rout, undef, undef, REPLY_TIMEOUT);
-        if ($nfound < 0) {
-            next if $! == EINTR;
-            die "Error select: $!\n";
-        }
-        die "Timeout waiting for reply from EV3\n" if $nfound == 0;
+connection (default: bluetooth to $EV3_ADDRESS or 00:16:53:51:23:FF)
+  -a, --address ADDR       bluetooth address of the brick
+      --channel N          rfcomm channel (1)
+  -w, --wifi [HOST]        wifi; without HOST, wait for the brick's beacon
+      --serial-number SN   serial number for wifi (from the beacon)
+  -u, --usb [DEVICE]       usb hidraw device (found automatically)
+  -s, --serial DEVICE      serial device, e.g. /dev/rfcomm0
+      --layer N            daisy chained brick 0..3
 
-        my $got = sysread($fh, my $chunk, $n - length($buf));
-        if (!defined $got) {
-            next if $! == EAGAIN or $! == EWOULDBLOCK or $! == EINTR;
-            die "Error receiving reply: $!\n";
-        }
-        die "EOF from EV3 while waiting for reply\n" if $got == 0;
-        $buf .= $chunk;
-    }
-    return $buf;
-}
+commands
+  ping | info | battery
+  tone [VOLUME FREQ MS]       sound FILE [VOLUME]      stop-sound
+  volume [N]                  led PATTERN              buttons
+  display LINE...             clear
+  name [NEW]                  sleep [MINUTES]
+  motor PORTS speed|power N   motor PORTS stop [brake] motor PORTS read
+  motor PORTS step SPEED DEG  motor PORTS time SPEED MS
+  motor PORTS reset           sync PORTS SPEED TURN DEG
+  stop-all
+  sensors                     sensor PORT [MODE [VALUES]]
+  ls [PATH]  get REMOTE [LOCAL]  put LOCAL REMOTE  rm REMOTE  mkdir PATH
+  run PROGRAM.rbf             stop                     status
+  send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
 
-sub init_ev3_comm {
-    my ($self) = @_;
-    return $self->{_bt} if defined $self->{_bt};
-
-    socket(my $sock, AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM)
-        or die "Error creating rfcomm socket for $self->{hwaddr}: $!\n";
-    $sock->autoflush(1);
-    $sock->blocking(0);
-
-    # non-blocking connect with a timeout
-    my $addr = $self->sockaddr_rc();
-    if (!connect($sock, $addr)) {
-        die "Error connecting to rfcomm for $self->{hwaddr}: $!\n"
-            unless $! == EINPROGRESS or $! == EAGAIN;
-
-        my $win = '';
-        vec($win, fileno($sock), 1) = 1;
-        my $wout = $win;
-        my $nfound = select(undef, $wout, undef, CONNECT_TIMEOUT);
-        if ($nfound <= 0) {
-            close($sock);
-            die "Timeout connecting to rfcomm for $self->{hwaddr}\n" if $nfound == 0;
-            die "Error select while connecting: $!\n";
-        }
-
-        my $err = unpack('i', getsockopt($sock, SOL_SOCKET, SO_ERROR));
-        if ($err) {
-            close($sock);
-            $! = $err;
-            die "Error connecting to rfcomm for $self->{hwaddr}: $!\n";
-        }
-    }
-
-    $SIG{PIPE} = 'IGNORE';
-    $self->{_bt} = $sock;
-    return $sock;
-}
-
-# struct sockaddr_rc { sa_family_t family; bdaddr_t bdaddr; uint8_t channel; }
-# bdaddr_t is stored little endian, i.e. the octets in reverse order
-sub sockaddr_rc {
-    my ($self) = @_;
-    my $bdaddr = scalar reverse pack('H*', join('', split /:/, $self->{hwaddr}));
-    return pack('S a6 C x', AF_BLUETOOTH, $bdaddr, $self->{channel} // 1);
-}
-
-sub close_ev3_comm {
-    my ($self) = @_;
-    my $fh = delete $self->{_bt};
-    close($fh) if defined $fh;
-    return;
-}
-
-sub DESTROY {
-    my ($self) = @_;
-    $self->close_ev3_comm();
-}
-
-sub play_tone {
-    my ($volume, $frequency, $duration) = @_;
-    my $msg = '';
-    $msg .= pack('CCC', LEGO_EV3_DIRECT_COMMAND_NO_REPLY, 0, 0);
-    $msg .= pack('CC', LEGO_EV3_OP_SOUND, LEGO_EV3_OP_SOUND_TONE);
-    $msg .= pack('CCCvCv', LEGO_EV3_DIRECT_COMMAND_DATA8, $volume//2, LEGO_EV3_DIRECT_COMMAND_DATA16, $frequency//1000, LEGO_EV3_DIRECT_COMMAND_DATA16, $duration//100);
-    return $msg, 0;
-}
-
-sub make_ev3_command {
-    my ($self, $cmd, $need_reply) = @_;
-    # size, cmd, counter
-    my $msg = pack('v', $self->{_counter}++).$cmd;
-    $msg = pack('v', length($msg)).$msg;
-    return $msg, $need_reply;
+LED patterns: off green red orange, with _flash or _pulse
+Sensor ports 1-4, motor ports A-D; modes by number or name (reflect, ambient,
+color, cm, angle, rate, proximity, touch, ...)
+EOF
+    exit $exit;
 }
