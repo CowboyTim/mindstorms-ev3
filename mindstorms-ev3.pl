@@ -119,6 +119,17 @@ my %commands = (
         my $data = do { local $/; <$fh> };
         printf "%d bytes written\n", $ev3->put_file($remote, $data);
     },
+    'upload-uf2' => sub {
+        my $file = need('FILE.uf2');
+        my @done = $ev3->put_uf2($file);
+        printf "%-45s %7d bytes\n", @$_ for @done;
+        if (($ARGV[1] // '') eq 'run') {
+            my ($rbf) = grep { /\.rbf\z/ } map { $_->[0] } @done;
+            die "No .rbf program in $file\n" unless $rbf;
+            $ev3->run_program($rbf);
+            print "started $rbf\n";
+        }
+    },
     rm    => sub { $ev3->delete_file(need('REMOTE')) },
     mkdir => sub { $ev3->make_dir(need('REMOTE')) },
     run   => sub { $ev3->run_program(need('PROGRAM')) },
@@ -184,6 +195,7 @@ commands
   sensors                     sensor PORT [MODE [VALUES]]
   ls [PATH]  get REMOTE [LOCAL]  put LOCAL REMOTE  rm REMOTE  mkdir PATH
   run PROGRAM.rbf             stop                     status
+  upload-uf2 FILE.uf2 [run]   upload a MakeCode program (and start it)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
 
 LED patterns: off green red orange, with _flash or _pulse

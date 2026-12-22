@@ -37,6 +37,7 @@ EV3_ADDRESS=00:16:53:AA:BB:CC ./mindstorms-ev3.pl sensors
 ./mindstorms-ev3.pl sensor 3 color
 ./mindstorms-ev3.pl put prog.rbf ../prjs/Mine/prog.rbf
 ./mindstorms-ev3.pl run ../prjs/Mine/prog.rbf
+./mindstorms-ev3.pl upload-uf2 lego-MyProg.uf2 run   # MakeCode program, then start it
 ./mindstorms-ev3.pl display "Hello" "world"
 ```
 
@@ -83,7 +84,8 @@ What it covers:
 - **Sensors:** device list, type and mode, names, readings in SI units,
   percent or raw, change and bump counters, writing to UART and I2C sensors.
   Shortcuts for touch, color, ultrasonic, gyro and infrared.
-- **Programs:** run and stop `.rbf` programs, program status.
+- **Programs:** run and stop `.rbf` programs, program status. Upload MakeCode
+  `.uf2` files over Bluetooth, instead of copying them to the USB drive.
 - **Files:** list, upload, download, delete, make folders.
 - **Mailboxes:** send text, numbers and logic values to a program on the
   brick, and receive messages from it.

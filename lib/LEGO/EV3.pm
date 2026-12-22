@@ -902,6 +902,33 @@ sub parse_file_list {
 }
 
 sub make_dir    { my ($s, $p) = @_; $s->system_command(CREATE_DIR, _name($p)); return 1 }
+
+# upload a MakeCode .uf2 file: unpacks it and writes each file where the
+# brick's USB drive would put it. The .rbf launcher goes last, so it never
+# points at a missing program. Returns ([remote path, bytes], ...)
+sub put_uf2 {
+    my ($self, $uf2) = @_;
+    require LEGO::EV3::UF2;
+    my @files = LEGO::EV3::UF2->read_file($uf2);
+    croak "No files in $uf2" unless @files;
+    my %dirs;
+    for my $f (@files) {
+        my $remote = LEGO::EV3::UF2->remote_path($f->{name});
+        (my $dir = $remote) =~ s{[^/]*\z}{};
+        $dirs{$dir} = 1 if length $dir;
+    }
+    # create missing folders; the brick answers NO_PERMISSION for an existing one
+    for my $dir (sort keys %dirs) {
+        $self->make_dir($dir) unless eval { $self->list_files($dir); 1 };
+    }
+    my @done;
+    for my $f (sort { ($a->{name} =~ /\.rbf\z/) <=> ($b->{name} =~ /\.rbf\z/) } @files) {
+        my $remote = LEGO::EV3::UF2->remote_path($f->{name});
+        $self->put_file($remote, $f->{data});
+        push @done, [$remote, length $f->{data}];
+    }
+    return @done;
+}
 sub delete_file { my ($s, $p) = @_; $s->system_command(DELETE_FILE, _name($p)); return 1 }
 
 sub close_handle {
