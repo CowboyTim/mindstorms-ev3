@@ -148,7 +148,7 @@ my %commands = (
     load => sub {
         # compile, upload to ../prjs/NAME/NAME.rbf and optionally start
         my $in = need('PROGRAM.json');
-        my $name = $ARGV[1] && $ARGV[1] ne 'run' ? $ARGV[1] : program_name($in);
+        my $name = $ARGV[1] && $ARGV[1] !~ /^(run|watch)\z/ ? $ARGV[1] : program_name($in);
         die "Program names are letters, digits, - and _\n" unless $name =~ /^[\w-]{1,32}\z/;
         my $rbf = compile_ir($in);
         my $remote = "../prjs/$name/$name.rbf";
@@ -157,6 +157,8 @@ my %commands = (
         if (grep { $_ eq 'run' } @ARGV[1 .. $#ARGV]) {
             $ev3->run_program($remote);
             print "started $remote\n";
+            # on the same connection: a new one can take longer than the program
+            watch_program() if grep { $_ eq 'watch' } @ARGV[1 .. $#ARGV];
         }
     },
     screen => sub {
@@ -186,50 +188,7 @@ my %commands = (
       :                     $ev3->mailbox_send_text($box, $val);
     },
     # prints what a running compiled program SENDs, until it stops
-    watch => sub {
-        require LEGO::EV3::Compiler;
-        require JSON::PP;
-        my $ir = JSON::PP->new->decode(read_text(need('PROGRAM.json')));
-        my @slots = LEGO::EV3::Compiler->send_slots($ir);
-        my $mirror = LEGO::EV3::Compiler->screen_mirror($ir);
-        my @reads = LEGO::EV3::Compiler->sensor_reads($ir);
-        my $sensors = '';
-        die "The program has no SEND, PRINT or sensor\n" unless @slots or $mirror or @reads;
-        my (%seen, @screen);
-        my ($polls, $shown) = (0, 0);
-        while (1) {
-            last if ++$polls % 5 == 0 and $ev3->program_status eq 'stopped';
-            for my $m ($ev3->read_sends(@slots)) {
-                next unless $m->{count} == int $m->{count} and $m->{count} > ($seen{$m->{box}} // 0);
-                $seen{$m->{box}} = $m->{count};
-                print "$m->{box}: ", ($m->{text} ? $m->{value} : fmt($m->{value})), "\n";
-            }
-            if ($mirror) {
-                my $s = $ev3->read_screen($mirror);
-                if ($s->{count} == int $s->{count} and $s->{count} > $shown) {
-                    $shown = $s->{count};
-                    # the screen lines that changed
-                    for my $i (0 .. $#{$s->{lines}}) {
-                        my $l = $s->{lines}[$i];
-                        print "screen @{[$i + 1]}: $l\n" unless ($screen[$i] // "") eq $l;
-                        $screen[$i] = $l;
-                    }
-                }
-            }
-            # the sensors it reads, every other poll, when they change
-            if (@reads and $polls % 2) {
-                my $now = join ', ', map {
-                    my $v = $_->{sensor} eq 'rotation' ? $ev3->motor_count($_->{port})
-                          : fmt($ev3->sensor_read($_->{port}, $_->{mode}));
-                    "$_->{sensor} $_->{port}: $v";
-                } @reads;
-                print "sensors: $now\n" if $now ne $sensors;
-                $sensors = $now;
-            }
-            select undef, undef, undef, 0.15;
-        }
-        print "the program ended\n";
-    },
+    watch => sub { watch_program() },
     recv => sub {
         my ($box, $payload) = $ev3->mailbox_read($ARGV[0] // 10);
         die "No message received\n" unless defined $box;
@@ -287,7 +246,7 @@ commands
   upload-uf2 FILE.uf2 [run]   upload a MakeCode program (and start it)
   screen [FILE.pbm]           what the screen shows (as text, or a PBM image)
   compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
-  load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
+  load PROGRAM.json [NAME] [run [watch]]   compile, upload to ../prjs/NAME/ (start, and watch)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
   watch PROGRAM.json          what the running program SENDs, PRINTs and reads, until it stops
 
@@ -322,4 +281,50 @@ sub program_name {
     $name =~ s/\.json\z//;
     $name =~ s/[^\w-]+/_/g;
     return $name;
+}
+
+# what a running program SENDs, PRINTs and reads, until it stops
+sub watch_program {
+    require LEGO::EV3::Compiler;
+    require JSON::PP;
+    my $ir = JSON::PP->new->decode(read_text(need('PROGRAM.json')));
+    my @slots = LEGO::EV3::Compiler->send_slots($ir);
+    my $mirror = LEGO::EV3::Compiler->screen_mirror($ir);
+    my @reads = LEGO::EV3::Compiler->sensor_reads($ir);
+    my $sensors = '';
+    die "The program has no SEND, PRINT or sensor\n" unless @slots or $mirror or @reads;
+    my (%seen, @screen);
+    my ($polls, $shown) = (0, 0);
+    while (1) {
+        last if ++$polls % 5 == 0 and $ev3->program_status eq 'stopped';
+        for my $m ($ev3->read_sends(@slots)) {
+            next unless $m->{count} == int $m->{count} and $m->{count} > ($seen{$m->{box}} // 0);
+            $seen{$m->{box}} = $m->{count};
+            print "$m->{box}: ", ($m->{text} ? $m->{value} : fmt($m->{value})), "\n";
+        }
+        if ($mirror) {
+            my $s = $ev3->read_screen($mirror);
+            if ($s->{count} == int $s->{count} and $s->{count} > $shown) {
+                $shown = $s->{count};
+                # the screen lines that changed
+                for my $i (0 .. $#{$s->{lines}}) {
+                    my $l = $s->{lines}[$i];
+                    print "screen @{[$i + 1]}: $l\n" unless ($screen[$i] // "") eq $l;
+                    $screen[$i] = $l;
+                }
+            }
+        }
+        # the sensors it reads, every other poll, when they change
+        if (@reads and $polls % 2) {
+            my $now = join ', ', map {
+                my $v = $_->{sensor} eq 'rotation' ? $ev3->motor_count($_->{port})
+                      : fmt($ev3->sensor_read($_->{port}, $_->{mode}));
+                "$_->{sensor} $_->{port}: $v";
+            } @reads;
+            print "sensors: $now\n" if $now ne $sensors;
+            $sensors = $now;
+        }
+        select undef, undef, undef, 0.15;
+    }
+    print "the program ended\n";
 }

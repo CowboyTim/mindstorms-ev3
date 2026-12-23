@@ -171,8 +171,8 @@ perl mindstorms-ev3.pl load mindstorms-basic/programs/square.json run   # upload
 `SEND` and `RECEIVE` in a compiled program talk to the computer:
 
 ```sh
-perl mindstorms-ev3.pl --device /dev/ev3 load prog.json Prog run
-perl mindstorms-ev3.pl --device /dev/ev3 watch prog.json     # prints what it SENDs and PRINTs
+perl mindstorms-ev3.pl --device /dev/ev3 load prog.json Prog run watch   # start it, print what it SENDs, PRINTs and reads
+perl mindstorms-ev3.pl --device /dev/ev3 watch prog.json     # the same for a program already running
 perl mindstorms-ev3.pl --device /dev/ev3 send in 21 number   # for RECEIVE "in", X
 ```
 
