@@ -447,6 +447,31 @@ sub _mirror_line {
     $o->op(opADDF, $count, F(1), $count);
 }
 
+# the sensors a program reads, for the computer to show while it runs:
+# ({sensor, port, mode}, ...) in port order. A port read as two kinds of
+# sensor is left out (reading it could switch the sensor's mode); so are the
+# timer and the buttons.
+sub sensor_reads {
+    my ($class, $ir) = @_;
+    my %found;
+    _uses($ir, sub {
+        my ($n) = @_;
+        my $kind = $n->{sensor};
+        $found{$n->{port}}{$kind} = 1 if defined $kind and !ref $kind and defined $n->{port}
+            and $kind ne 'button' and $kind ne 'timer';
+        return 0;
+    });
+    my @reads;
+    for my $port (sort keys %found) {
+        my @kinds = keys %{$found{$port}};
+        next unless @kinds == 1;
+        my $kind = $kinds[0];
+        next unless $kind eq 'rotation' or defined $SENSOR_MODE{$kind};
+        push @reads, {sensor => $kind, port => $port, mode => $SENSOR_MODE{$kind}};
+    }
+    return @reads;
+}
+
 # where the computer finds the text on the brick's screen, for programs that
 # print: {offset, width, lines} in bytes into the globals, or undef. After
 # the SEND slots: a count (float, +1 on every PRINT and CLS), then `lines`

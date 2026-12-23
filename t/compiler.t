@@ -96,4 +96,14 @@ for my $json (sort glob "$programs/*.json") {
     like $image, qr/\x7D\x05[\x40-\x5F]\xE1\xA0/, 'PRINT can write line 8';
 }
 
+# the sensors the computer reads while the program runs
+{
+    my $set = sub { {type => 'set', var => 'X', value => {sensor => $_[0], port => $_[1]}} };
+    my @reads = LEGO::EV3::Compiler->sensor_reads({version => 1, body => [
+        $set->('rotation', 'B'), $set->('distance', 4), $set->('touch', 1),
+        $set->('color', 3), $set->('reflect', 3), {type => 'set', var => 'T', value => {sensor => 'timer'}}]});
+    is_deeply \@reads, [{sensor => 'touch', port => 1, mode => 0}, {sensor => 'distance', port => 4, mode => 0},
+        {sensor => 'rotation', port => 'B', mode => undef}], 'sensor reads, without a port read two ways';
+}
+
 done_testing;

@@ -192,7 +192,9 @@ my %commands = (
         my $ir = JSON::PP->new->decode(read_text(need('PROGRAM.json')));
         my @slots = LEGO::EV3::Compiler->send_slots($ir);
         my $mirror = LEGO::EV3::Compiler->screen_mirror($ir);
-        die "The program has no SEND or PRINT\n" unless @slots or $mirror;
+        my @reads = LEGO::EV3::Compiler->sensor_reads($ir);
+        my $sensors = '';
+        die "The program has no SEND, PRINT or sensor\n" unless @slots or $mirror or @reads;
         my (%seen, @screen);
         my ($polls, $shown) = (0, 0);
         while (1) {
@@ -213,6 +215,16 @@ my %commands = (
                         $screen[$i] = $l;
                     }
                 }
+            }
+            # the sensors it reads, every other poll, when they change
+            if (@reads and $polls % 2) {
+                my $now = join ', ', map {
+                    my $v = $_->{sensor} eq 'rotation' ? $ev3->motor_count($_->{port})
+                          : fmt($ev3->sensor_read($_->{port}, $_->{mode}));
+                    "$_->{sensor} $_->{port}: $v";
+                } @reads;
+                print "sensors: $now\n" if $now ne $sensors;
+                $sensors = $now;
             }
             select undef, undef, undef, 0.15;
         }
@@ -277,7 +289,7 @@ commands
   compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
   load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
-  watch PROGRAM.json          what the running program SENDs and PRINTs, until it stops
+  watch PROGRAM.json          what the running program SENDs, PRINTs and reads, until it stops
 
 LED patterns: off green red orange, with _flash or _pulse
 Sensor ports 1-4, motor ports A-D; modes by number or name (reflect, ambient,
