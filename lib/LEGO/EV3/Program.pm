@@ -100,10 +100,11 @@ sub _gv { my $i = shift; return _raw($i <= 31 ? pack('C', 0x60 | $i) : $i <= 255
 sub _lv { my $i = shift; return _raw($i <= 31 ? pack('C', 0x40 | $i) : $i <= 255 ? pack('CC', 0xC1, $i) : pack('Cv', 0xC2, $i)) }
 
 sub _alloc {
-    my ($self, $space, $size) = @_;
+    my ($self, $space, $size, $align) = @_;
+    $align //= $size;
     my $owner = $space eq 'globals' ? $self->{shared} : $self;
     my $off = $owner->{$space};
-    $off += $size - $off % $size if $size > 1 and $off % $size;
+    $off += $align - $off % $align if $align > 1 and $off % $align;
     $owner->{$space} = $off + $size;
     return $off;
 }
@@ -112,6 +113,12 @@ sub _alloc {
 sub var {
     my ($self, $name) = @_;
     return $self->{shared}{vars}{$name} //= _gv($self->_alloc('globals', 4));
+}
+
+# global space of any size, 4-byte aligned (mailbox slots)
+sub global {
+    my ($self, $size) = @_;
+    return _gv($self->_alloc('globals', $size, 4));
 }
 
 # scratch space in the local space: float/int32 (4 bytes) or int8 (1 byte)

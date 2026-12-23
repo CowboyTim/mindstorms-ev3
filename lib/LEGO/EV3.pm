@@ -73,6 +73,7 @@ use constant {
     opPROGRAM_STOP      => 0x02,
     opPROGRAM_START     => 0x03,
     opPROGRAM_INFO      => 0x0C,
+    opMEMORY_READ       => 0x7F,
     opINFO              => 0x7C,
     opSTRINGS           => 0x7D,
     opUI_FLUSH          => 0x80,
@@ -970,6 +971,31 @@ sub close_handle {
 }
 
 # ---- mailboxes -------------------------------------------------------------
+
+# bytes of the running user program's globals
+sub memory_read {
+    my ($self, $offset, $size) = @_;
+    my $bytes = $self->_op(sub {
+        my $c = shift;
+        $c->op(opMEMORY_READ, LEGO::EV3::Command::LC2(1), 0, LEGO::EV3::Command::LC4($offset),
+               LEGO::EV3::Command::LC4($size), $c->reply_bytes($size));
+    });
+    return pack 'C*', @$bytes;
+}
+
+# what a compiled program has sent to its SEND boxes, from
+# LEGO::EV3::Compiler->send_slots: ({box, count, text, value}, ...)
+sub read_sends {
+    my ($self, @slots) = @_;
+    return unless @slots;
+    my $mem = $self->memory_read(0, $slots[-1][1] + 44);
+    return map {
+        my ($box, $off) = @$_;
+        my ($count, $kind, $number) = unpack 'f<f<f<', substr($mem, $off, 12);
+        (my $text = substr($mem, $off + 12, 32)) =~ s/\0.*\z//s;
+        {box => $box, count => $count, text => $kind == 2 ? 1 : 0, value => $kind == 2 ? $text : $number};
+    } @slots;
+}
 # messages to and from a program on the brick (Messaging blocks)
 
 sub mailbox_send {

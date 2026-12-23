@@ -56,8 +56,25 @@ for my $json (sort glob "$programs/*.json") {
         ok defined $rbf && $rbf eq slurp("$programs/$name.rbf", ':raw'), "$name compiles to $name.rbf"
             or diag $@;
     } else {
-        like $@, qr/can't do "(send|receive)" yet/, "$name needs mailboxes, not done yet";
+        fail "$name.rbf is missing";
     }
+}
+
+# SEND slots come first in the globals, 44 bytes each, in box name order
+{
+    my $p = LEGO::EV3::Compiler->compile({version => 1, body => [
+        {type => 'send', box => 'zebra', value => 1},
+        {type => 'send', box => 'apple', value => 'hi'},
+        {type => 'set', var => 'X', value => 2},
+        {type => 'receive', box => 'in', var => 'X'}]});
+    my $image = $p->image;
+    is unpack('V', substr($image, 12, 4)), 2 * 44 + 4, 'two SEND slots, then the variable';
+    # MAILBOX_OPEN 0, "in", DATA_F, 0, 0
+    like $image, qr/\xD8\x00\x84in\x00\x03\x00\x00/, 'RECEIVE opens its mailbox';
+    # STRINGS DUPLICATE "hi" into apple's text (offset 12)
+    like $image, qr/\x7D\x05\x84hi\x00\x6C/, 'text goes into the first slot';
+    eval { LEGO::EV3::Compiler->compile({version => 1, body => [map { {type => 'send', box => "b$_", value => 1} } 1 .. 9]}) };
+    like $@, qr/at most 8 mailboxes/, 'at most 8 SEND boxes';
 }
 
 done_testing;

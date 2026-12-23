@@ -166,7 +166,19 @@ perl mindstorms-ev3.pl compile mindstorms-basic/programs/square.json    # writes
 perl mindstorms-ev3.pl load mindstorms-basic/programs/square.json run   # upload to ../prjs/square/ and start
 ```
 
-Not compiled yet: `send` and `receive` (mailboxes).
+### Mailboxes with compiled programs
+
+`SEND` and `RECEIVE` in a compiled program talk to the computer:
+
+```sh
+perl mindstorms-ev3.pl --device /dev/ev3 load prog.json Prog run
+perl mindstorms-ev3.pl --device /dev/ev3 watch prog.json     # prints what it SENDs
+perl mindstorms-ev3.pl --device /dev/ev3 send in 21 number   # for RECEIVE "in", X
+```
+
+`RECEIVE` is a real EV3 mailbox. `SEND` writes into a slot in the
+program's memory that `watch` reads, because on USB the brick can't send
+a mailbox message to a computer. See `mindstorms-basic/docs/ir.md`.
 
 ### Raw opcodes
 

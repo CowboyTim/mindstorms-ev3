@@ -185,6 +185,26 @@ my %commands = (
       : $type eq 'logic'  ? $ev3->mailbox_send_logic($box, $val)
       :                     $ev3->mailbox_send_text($box, $val);
     },
+    # prints what a running compiled program SENDs, until it stops
+    watch => sub {
+        require LEGO::EV3::Compiler;
+        require JSON::PP;
+        my $ir = JSON::PP->new->decode(read_text(need('PROGRAM.json')));
+        my @slots = LEGO::EV3::Compiler->send_slots($ir);
+        die "The program has no SEND\n" unless @slots;
+        my %seen;
+        my $polls = 0;
+        while (1) {
+            last if ++$polls % 5 == 0 and $ev3->program_status eq 'stopped';
+            for my $m ($ev3->read_sends(@slots)) {
+                next unless $m->{count} == int $m->{count} and $m->{count} > ($seen{$m->{box}} // 0);
+                $seen{$m->{box}} = $m->{count};
+                print "$m->{box}: ", ($m->{text} ? $m->{value} : fmt($m->{value})), "\n";
+            }
+            select undef, undef, undef, 0.15;
+        }
+        print "the program ended\n";
+    },
     recv => sub {
         my ($box, $payload) = $ev3->mailbox_read($ARGV[0] // 10);
         die "No message received\n" unless defined $box;
@@ -244,6 +264,7 @@ commands
   compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
   load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
+  watch PROGRAM.json          what the running program SENDs, until it stops
 
 LED patterns: off green red orange, with _flash or _pulse
 Sensor ports 1-4, motor ports A-D; modes by number or name (reflect, ambient,

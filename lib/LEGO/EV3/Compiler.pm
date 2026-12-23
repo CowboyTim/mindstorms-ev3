@@ -32,11 +32,13 @@ use constant {
     opOUTPUT_STOP => 0xA3, opOUTPUT_SPEED => 0xA5, opOUTPUT_START => 0xA6, opOUTPUT_READY => 0xAA,
     opOUTPUT_STEP_SPEED => 0xAE, opOUTPUT_TIME_SPEED => 0xAF,
     opOUTPUT_STEP_SYNC => 0xB0, opOUTPUT_TIME_SYNC => 0xB1, opOUTPUT_GET_COUNT => 0xB3,
+    opMAILBOX_OPEN => 0xD8, opMAILBOX_READ => 0xDA, opMAILBOX_READY => 0xDC,
 };
 
 use constant {
     MATH_ABS => 6, MATH_MOD => 2, MATH_NEGATE => 7,
-    STRING_GET_SIZE => 1, STRING_VALUE_FORMATTED => 11,
+    STRING_GET_SIZE => 1, STRING_DUPLICATE => 5, STRING_VALUE_FORMATTED => 11,
+    DATA_F => 3,
     DRAW_UPDATE => 0, DRAW_TEXT => 5, DRAW_TOPLINE => 18, DRAW_FILLWINDOW => 19,
     BUTTON_SHORTPRESS => 1, BUTTON_FLUSH => 4, BUTTON_PRESSED => 9,
     SOUND_TONE => 1, SOUND_PLAY => 2, LED => 27, READY_SI => 29,
@@ -49,6 +51,9 @@ use constant {
     CHAR_WIDTH  => 8,
     NUMBER_SIZE => 16,      # bytes for a number printed as text
     GOSUB_DEPTH => 8,
+    SEND_SLOT   => 44,      # bytes per SEND box: count, kind, number, text
+    SEND_TEXT   => 32,      # text bytes in a slot, with the closing 0
+    MAX_BOXES   => 8,       # different boxes for SEND, and for RECEIVE
 };
 
 # compare opcodes on floats: (set a flag, jump)
@@ -77,6 +82,20 @@ sub compile {
     # one subroutine object per procedure, created in name order
     my $procs = $ir->{procedures} // {};
     $self->{procs}{$_} = $p->subroutine for sort keys %$procs;
+
+    # Mailboxes. SEND: one slot per box at the start of the globals, in
+    # box name order, that the computer reads with MEMORY_READ (the brick
+    # can't send a mailbox message to a computer on USB):
+    #   count (float, +1 per message), kind (1 number, 2 text), number, text
+    # RECEIVE: a real mailbox per box, opened here, numbered in name order.
+    for my $box (_boxes($ir, 'send')) {
+        $self->{send}{$box} = {map { $_ => $p->global($_ eq 'text' ? SEND_TEXT : 4) } qw(count kind number text)};
+    }
+    my @receive = _boxes($ir, 'receive');
+    for my $i (0 .. $#receive) {
+        $self->{receive}{$receive[$i]} = $i;
+        $p->op(opMAILBOX_OPEN, $i, LCS(_text($receive[$i])), DATA_F, 0, 0);
+    }
 
     # the timer counts from the start of the program
     $self->{start} = $p->var('_start') if _uses($ir, sub { ($_[0]{sensor} // '') eq 'timer' });
@@ -381,6 +400,58 @@ sub _s_print {
     }
     $o->op(opUI_DRAW, DRAW_UPDATE);
     $o->op(opADDF, $cursor, F(1), $cursor);
+}
+
+# ---- mailboxes ----------------------------------------------------------------
+
+# the box names of all SEND or RECEIVE statements, sorted
+sub _boxes {
+    my ($ir, $type) = @_;
+    my %seen;
+    my $walk;
+    $walk = sub {
+        my ($n) = @_;
+        if (ref $n eq 'ARRAY') { $walk->($_) for @$n }
+        elsif (ref $n eq 'HASH') {
+            $seen{$n->{box}} = 1 if ($n->{type} // '') eq $type and defined $n->{box};
+            $walk->($n->{$_}) for sort keys %$n;
+        }
+    };
+    $walk->($ir);
+    my @boxes = sort keys %seen;
+    croak "A program can use at most @{[MAX_BOXES]} mailboxes for $type" if @boxes > MAX_BOXES;
+    return @boxes;
+}
+
+# where the computer finds each SEND box of a program: ([box, offset], ...)
+# in bytes into the running program's globals (LEGO::EV3->read_sends)
+sub send_slots {
+    my ($class, $ir) = @_;
+    my $i = 0;
+    return map { [$_, SEND_SLOT * $i++] } _boxes($ir, 'send');
+}
+
+sub _s_send {
+    my ($self, $s, $o) = @_;
+    my $slot = $self->{send}{$s->{box}};
+    my $v = $s->{value};
+    if (!ref $v and !_is_number($v)) {
+        $o->op(opSTRINGS, STRING_DUPLICATE, LCS(substr(_text($v), 0, SEND_TEXT - 1)), $slot->{text});
+        $o->op(opMOVEF_F, F(2), $slot->{kind});
+    } else {
+        $o->op(opMOVEF_F, $self->_expr($v), $slot->{number});
+        $o->op(opMOVEF_F, F(1), $slot->{kind});
+    }
+    # the count last: the computer takes the message when it changes
+    $o->op(opADDF, $slot->{count}, F(1), $slot->{count});
+}
+
+# waits for a message, then puts its number in the variable
+sub _s_receive {
+    my ($self, $s, $o) = @_;
+    my $no = $self->{receive}{$s->{box}};
+    $o->op(opMAILBOX_READY, $no);
+    $o->op(opMAILBOX_READ, $no, 4, 1, $o->var($s->{var}));
 }
 
 # ---- sound, light, waiting ---------------------------------------------------
