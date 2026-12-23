@@ -996,6 +996,25 @@ sub read_sends {
         {box => $box, count => $count, text => $kind == 2 ? 1 : 0, value => $kind == 2 ? $text : $number};
     } @slots;
 }
+
+# what a compiled program's screen shows, from
+# LEGO::EV3::Compiler->screen_mirror: {count, lines => [text, ...]}
+sub read_screen {
+    my ($self, $mirror) = @_;
+    my $size = 4 + $mirror->{lines} * $mirror->{width};
+    my $mem = '';
+    # a reply holds at most about 1 KB of globals
+    for (my $at = 0; $at < $size; $at += 1000) {
+        $mem .= $self->memory_read($mirror->{offset} + $at, $size - $at < 1000 ? $size - $at : 1000);
+    }
+    my $count = unpack 'f<', $mem;
+    my @lines = map {
+        (my $t = substr($mem, 4 + $_ * $mirror->{width}, $mirror->{width})) =~ s/\0.*\z//s;
+        $t;
+    } 0 .. $mirror->{lines} - 1;
+    return {count => $count, lines => \@lines};
+}
+
 # messages to and from a program on the brick (Messaging blocks)
 
 sub mailbox_send {

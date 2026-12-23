@@ -37,7 +37,7 @@ use constant {
 
 use constant {
     MATH_ABS => 6, MATH_MOD => 2, MATH_NEGATE => 7,
-    STRING_GET_SIZE => 1, STRING_DUPLICATE => 5, STRING_VALUE_FORMATTED => 11,
+    STRING_GET_SIZE => 1, STRING_ADD => 2, STRING_DUPLICATE => 5, STRING_VALUE_FORMATTED => 11,
     DATA_F => 3,
     DRAW_UPDATE => 0, DRAW_TEXT => 5, DRAW_TOPLINE => 18, DRAW_FILLWINDOW => 19,
     BUTTON_SHORTPRESS => 1, BUTTON_FLUSH => 4, BUTTON_PRESSED => 9,
@@ -54,6 +54,7 @@ use constant {
     SEND_SLOT   => 44,      # bytes per SEND box: count, kind, number, text
     SEND_TEXT   => 32,      # text bytes in a slot, with the closing 0
     MAX_BOXES   => 8,       # different boxes for SEND, and for RECEIVE
+    SCREEN_LINES => 8,      # text lines on the screen (and in its mirror)
 };
 
 # compare opcodes on floats: (set a flag, jump)
@@ -90,6 +91,11 @@ sub compile {
     # RECEIVE: a real mailbox per box, opened here, numbered in name order.
     for my $box (_boxes($ir, 'send')) {
         $self->{send}{$box} = {map { $_ => $p->global($_ eq 'text' ? SEND_TEXT : 4) } qw(count kind number text)};
+    }
+    # the screen mirror, right after the SEND slots (screen_mirror)
+    if (my $mirror = $class->screen_mirror($ir)) {
+        $self->{screen} = {count => $p->global(4), width => $mirror->{width},
+            lines => [map { $p->global($mirror->{width}) } 1 .. SCREEN_LINES]};
     }
     my @receive = _boxes($ir, 'receive');
     for my $i (0 .. $#receive) {
@@ -360,6 +366,9 @@ sub _clear {
       ->op(opUI_DRAW, DRAW_FILLWINDOW, 0, 0, 0)
       ->op(opUI_DRAW, DRAW_UPDATE);
     $o->op(opMOVEF_F, F(1), $self->{cursor});
+    my $screen = $self->{screen};
+    $o->op(opSTRINGS, STRING_DUPLICATE, LCS(''), $_) for @{$screen->{lines}};
+    $o->op(opADDF, $screen->{count}, F(1), $screen->{count});
 }
 
 sub _s_clear { my ($self, $s, $o) = @_; $self->_clear($o) }
@@ -384,11 +393,23 @@ sub _s_print {
     $o->op(opUI_DRAW, DRAW_FILLWINDOW, 0, $y, LINE_HEIGHT);
     my $x = $self->_temp(2);
     $o->op(opMOVEF_16, F(0), $x);
+    # the line's text for the mirror, built up in two buffers in turn
+    my $width = $self->{screen}{width};
+    my @bufs = ($self->_temp($width), $self->_temp($width));
+    my $cur = -1;
+    my $append = sub {
+        my ($source) = @_;
+        if ($cur < 0) { $cur = 0; $o->op(opSTRINGS, STRING_DUPLICATE, $source, $bufs[0]) }
+        else { my $from = $bufs[$cur]; $cur = 1 - $cur; $o->op(opSTRINGS, STRING_ADD, $from, $source, $bufs[$cur]) }
+    };
     for my $v (@{$s->{values}}) {
         if (!ref $v and !_is_number($v)) {
             my $t = _text($v);
             $o->op(opUI_DRAW, DRAW_TEXT, 1, $x, $y, LCS($t));
-            $o->op(opADD16, $x, LC(_int(CHAR_WIDTH * length $t, 32767)), $x) if length $t;
+            if (length $t) {
+                $o->op(opADD16, $x, LC(_int(CHAR_WIDTH * length $t, 32767)), $x);
+                $append->(LCS($t));
+            }
         } else {
             my $text = $self->_temp(NUMBER_SIZE);
             my $size = $self->_temp(2);
@@ -396,10 +417,55 @@ sub _s_print {
             $o->op(opUI_DRAW, DRAW_TEXT, 1, $x, $y, $text);
             $o->op(opSTRINGS, STRING_GET_SIZE, $text, $size);
             $o->op(opMUL16, $size, CHAR_WIDTH, $size)->op(opADD16, $x, $size, $x);
+            $append->($text);
         }
     }
     $o->op(opUI_DRAW, DRAW_UPDATE);
+    $self->_mirror_line($s, $o, $cur < 0 ? LCS('') : $bufs[$cur]);
     $o->op(opADDF, $cursor, F(1), $cursor);
+}
+
+# copies the text of a PRINT into its line of the mirror; without AT, the
+# cursor (1 to 8 here) picks the line
+sub _mirror_line {
+    my ($self, $s, $o, $line) = @_;
+    my ($lines, $count) = @{$self->{screen}}{qw(lines count)};
+    if (exists $s->{line}) {
+        $o->op(opSTRINGS, STRING_DUPLICATE, $line, $lines->[$s->{line} - 1]);
+    } else {
+        my $done = $self->_label('shown');
+        for my $i (1 .. SCREEN_LINES - 1) {
+            my $next = $self->_label('row');
+            $o->_jump($COMPARE{'<>'}[1], $next, $self->{cursor}, F($i));
+            $o->op(opSTRINGS, STRING_DUPLICATE, $line, $lines->[$i - 1]);
+            $o->jump($done);
+            $o->label($next);
+        }
+        $o->op(opSTRINGS, STRING_DUPLICATE, $line, $lines->[SCREEN_LINES - 1]);
+        $o->label($done);
+    }
+    $o->op(opADDF, $count, F(1), $count);
+}
+
+# where the computer finds the text on the brick's screen, for programs that
+# print: {offset, width, lines} in bytes into the globals, or undef. After
+# the SEND slots: a count (float, +1 on every PRINT and CLS), then `lines`
+# texts of `width` bytes, wide enough for the longest PRINT.
+sub screen_mirror {
+    my ($class, $ir) = @_;
+    return undef unless _uses($ir, sub { ($_[0]{type} // '') =~ /^(print|clear)$/ });
+    my $longest = 0;
+    _uses($ir, sub {
+        my ($n) = @_;
+        if (($n->{type} // '') eq 'print' and ref $n->{values} eq 'ARRAY') {
+            my $size = 0;
+            $size += (!ref $_ and !_is_number($_)) ? length _text($_) : NUMBER_SIZE - 1 for @{$n->{values}};
+            $longest = $size if $size > $longest;
+        }
+        return 0;
+    });
+    return {offset => SEND_SLOT * scalar(_boxes($ir, 'send')),
+        width => 4 * int(($longest + 4) / 4), lines => SCREEN_LINES};
 }
 
 # ---- mailboxes ----------------------------------------------------------------

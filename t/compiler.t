@@ -77,4 +77,23 @@ for my $json (sort glob "$programs/*.json") {
     like $@, qr/at most 8 mailboxes/, 'at most 8 SEND boxes';
 }
 
+# the screen mirror follows the SEND slots: a count, then 8 lines as wide
+# as the longest PRINT (a number is up to 15 characters, plus the 0)
+{
+    my $ir = {version => 1, body => [
+        {type => 'send', box => 'a', value => 1},
+        {type => 'print', line => 3, values => ['hi']},
+        {type => 'print', values => [{op => '+', left => 1, right => 2}]}]};
+    is_deeply(LEGO::EV3::Compiler->screen_mirror($ir), {offset => 44, width => 16, lines => 8}, 'where the mirror is');
+    is(LEGO::EV3::Compiler->screen_mirror({version => 1, body => [{type => 'beep'}]}), undef, 'no PRINT, no mirror');
+    my $image = LEGO::EV3::Compiler->compile($ir)->image;
+    is unpack('V', substr($image, 12, 4)), 44 + 4 + 8 * 16 + 4, 'SEND slot, mirror, then the line cursor';
+    # CLS: STRINGS DUPLICATE "" into line 1 (offset 48)
+    like $image, qr/\x7D\x05\x84\x00\xE1\x30/, 'CLS empties the mirror';
+    # PRINT AT 3: its text goes into line 3 (offset 80)
+    like $image, qr/\x7D\x05\x84hi\x00[\x40-\x5F]\x84\x00\x7D\x05[\x40-\x5F]\xE1\x50/, 'PRINT AT 3 writes line 3';
+    # PRINT: the cursor picks the line, the last one at offset 160
+    like $image, qr/\x7D\x05[\x40-\x5F]\xE1\xA0/, 'PRINT can write line 8';
+}
+
 done_testing;

@@ -191,15 +191,28 @@ my %commands = (
         require JSON::PP;
         my $ir = JSON::PP->new->decode(read_text(need('PROGRAM.json')));
         my @slots = LEGO::EV3::Compiler->send_slots($ir);
-        die "The program has no SEND\n" unless @slots;
-        my %seen;
-        my $polls = 0;
+        my $mirror = LEGO::EV3::Compiler->screen_mirror($ir);
+        die "The program has no SEND or PRINT\n" unless @slots or $mirror;
+        my (%seen, @screen);
+        my ($polls, $shown) = (0, 0);
         while (1) {
             last if ++$polls % 5 == 0 and $ev3->program_status eq 'stopped';
             for my $m ($ev3->read_sends(@slots)) {
                 next unless $m->{count} == int $m->{count} and $m->{count} > ($seen{$m->{box}} // 0);
                 $seen{$m->{box}} = $m->{count};
                 print "$m->{box}: ", ($m->{text} ? $m->{value} : fmt($m->{value})), "\n";
+            }
+            if ($mirror) {
+                my $s = $ev3->read_screen($mirror);
+                if ($s->{count} == int $s->{count} and $s->{count} > $shown) {
+                    $shown = $s->{count};
+                    # the screen lines that changed
+                    for my $i (0 .. $#{$s->{lines}}) {
+                        my $l = $s->{lines}[$i];
+                        print "screen @{[$i + 1]}: $l\n" unless ($screen[$i] // "") eq $l;
+                        $screen[$i] = $l;
+                    }
+                }
             }
             select undef, undef, undef, 0.15;
         }
@@ -264,7 +277,7 @@ commands
   compile PROGRAM.json [OUT.rbf]   compile a program (no brick needed)
   load PROGRAM.json [NAME] [run]   compile, upload to ../prjs/NAME/ (and start)
   send MAILBOX VALUE [text|number|logic]   recv [TIMEOUT]
-  watch PROGRAM.json          what the running program SENDs, until it stops
+  watch PROGRAM.json          what the running program SENDs and PRINTs, until it stops
 
 LED patterns: off green red orange, with _flash or _pulse
 Sensor ports 1-4, motor ports A-D; modes by number or name (reflect, ambient,
